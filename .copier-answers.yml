@@ -1,0 +1,8 @@
+_commit: v0.3.0
+_src_path: gh:bleschunov/python-template
+database: sqlite
+description: MCP-сервер для Instagram
+domain: ''
+github_owner: bleschunov
+package_name: instagram_mcp
+project_name: instagram-mcp

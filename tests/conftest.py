@@ -1,14 +1,18 @@
-"""Общие фикстуры."""
+"""Use only isolated CLI processes."""
 
-from typing import TYPE_CHECKING
+import os
+from pathlib import Path
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 @pytest.fixture
-def database_url(tmp_path: Path) -> str:
-    """Пустая база SQLite в файле, своя у каждого теста."""
-    return f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"
+def env(tmp_path: Path) -> dict[str, str]:
+    return {
+        **os.environ,
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "TEST_HOME": str(tmp_path),
+        "PYTHONPATH": str(Path(__file__).parent / "fixtures"),
+        "NO_COLOR": "1",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+    }

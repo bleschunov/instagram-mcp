@@ -1,15 +1,22 @@
 [project]
-name = "instagram-mcp"
+name = "bleschunov-instagram-mcp"
 version = "0.1.0"
-description = "MCP-сервер для Instagram"
+description = "Local Instagram tools for MCP clients"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "aiosqlite>=0.22",
-    "alembic>=1.18",
-    "pydantic-settings>=2.16",
-    "sqlalchemy[asyncio]>=2.1",
+    "aiohttp>=3.12,<4",
+    "httpx>=0.28,<1",
+    "keyring>=25",
+    "mcp>=1.20,<2",
+    "pillow>=12",
+    "platformdirs>=4",
+    "pydantic>=2.12,<3",
+    "typer>=0.19",
 ]
+
+[tool.uv.build-backend]
+module-name = "instagram_mcp"
 
 [project.scripts]
 instagram-mcp = "instagram_mcp.main:main"
@@ -49,14 +56,11 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# Миграции — не пакет, а каталог, который Alembic загружает сам.
-"src/*/migrations/**" = [
-    "INP001",  # не пакет
-    "TC003",   # Sequence в аннотациях миграции — стиль Alembic
-    "D400",    # первая строка docstring — сообщение `alembic revision -m` как есть
-    "D415",
-]
+# Test transport routes model independent API outcomes.
+"tests/fixtures/sitecustomize.py" = ["C901", "PLR0911"]
 "tests/**" = [
+    "S105", "S106", # synthetic tokens
+    "S603", "S607", # installed CLI and ffmpeg fixtures
     "INP001",  # tests/ не пакет (importlib mode)
     "S101",    # assert
     "PLR2004", # магические числа
@@ -90,30 +94,6 @@ max-statements = 50
 docstring-code-format = true
 line-ending = "lf"
 
-# ---------------------------------------------------------------- alembic
-
-# Для команды `alembic` в разработке. Процесс применяет миграции без этого файла
-# (db.alembic_config), URL базы — из DATABASE_URL.
-[tool.alembic]
-script_location = "%(here)s/src/instagram_mcp/migrations"
-# Дата в имени: каталог versions/ сортируется в порядке создания миграций.
-file_template = "%%(year)d_%%(month).2d_%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)s_%%(slug)s"
-
-# Сгенерированная миграция сразу проходит ruff, как остальной код.
-[[tool.alembic.post_write_hooks]]
-name = "ruff_check"
-type = "module"
-module = "ruff"
-options = "check --fix --quiet REVISION_SCRIPT_FILENAME"
-
-[[tool.alembic.post_write_hooks]]
-name = "ruff_format"
-type = "module"
-module = "ruff"
-options = "format --quiet REVISION_SCRIPT_FILENAME"
-
-# ---------------------------------------------------------------- mypy
-
 [tool.mypy]
 python_version = "3.14"
 files = ["src", "tests"]
@@ -142,11 +122,12 @@ testpaths = ["tests"]
 addopts = ["-ra", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 filterwarnings = ["error"]
-asyncio_mode = "auto"
+asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 branch = true
+patch = ["subprocess"]
 source = ["instagram_mcp"]
 omit = ["*/__main__.py"]
 

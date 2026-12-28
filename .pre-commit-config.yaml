@@ -6,8 +6,6 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-yaml
-        # Тег !reset понимает только Docker Compose, YAML-парсер на нём падает.
-        exclude: ^server/compose\.override\.yaml$
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files

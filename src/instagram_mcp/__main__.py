@@ -1,4 +1,4 @@
-"""Запуск как `python -m instagram_mcp`."""
+"""Run the Instagram MCP CLI as a module."""
 
 from instagram_mcp.main import main
 

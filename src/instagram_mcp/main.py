@@ -1,56 +1,73 @@
-"""Точка входа: читает настройки, настраивает логи и запускает процесс."""
+"""Local Instagram command line."""
 
 import asyncio
-import logging
-import signal
-import sys
 
-from instagram_mcp.config import ConfigError, Settings
-from instagram_mcp.db import create_engine, migrate
+import typer
+
+from instagram_mcp.config import Settings
+from instagram_mcp.graph import Error
 from instagram_mcp.log import configure_logging
 
-logger = logging.getLogger(__name__)
-
-
-async def run(settings: Settings, stop: asyncio.Event) -> None:
-    """Работает, пока не выставлен `stop`. Здесь собираются адаптеры и ядро."""
-    engine = create_engine(settings.database_url.get_secret_value())
-    try:
-        # Адаптерам передаётся фабрика сессий: db.create_sessionmaker(engine).
-        logger.info(
-            "Процесс запущен",
-            extra={
-                "event": "started",
-                "log_level": settings.log_level,
-                "database": engine.dialect.name,
-            },
-        )
-        async with asyncio.TaskGroup():
-            # tg.create_task(...) — фоновые задачи процесса.
-            await stop.wait()
-    finally:
-        await engine.dispose()
-    logger.info("Процесс остановлен", extra={"event": "stopped"})
-
-
-async def serve(settings: Settings) -> None:
-    """Запускает `run` и останавливает его по SIGINT или SIGTERM."""
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for number in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(number, stop.set)
-    await run(settings, stop)
+app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+accounts = typer.Typer(no_args_is_help=True)
+app.add_typer(accounts, name="account", help="Manage Instagram accounts.")
 
 
 def main() -> None:
-    """Читает настройки, применяет миграции и запускает процесс.
-
-    `docker stop` завершает процесс штатно.
-    """
+    """Run the CLI."""
+    configure_logging()
     try:
-        settings = Settings.load()
-    except ConfigError as error:
-        sys.exit(f"Ошибка конфигурации: {error}")
-    configure_logging(level=settings.log_level)
-    migrate(settings.database_url.get_secret_value())
-    asyncio.run(serve(settings))
+        app()
+    except Error as exc:
+        typer.echo(str(exc), err=True)
+        raise SystemExit(1) from None
+    except Exception:  # noqa: BLE001 - avoid exposing third-party exception details
+        typer.echo("Check configuration, credentials and keyring availability.", err=True)
+        raise SystemExit(1) from None
+
+
+@accounts.command()
+def add() -> None:
+    """Connect a professional account with an Instagram Login token."""
+    token = typer.prompt("Access token", hide_input=True)
+    typer.echo(asyncio.run(Settings.load().add(token)))
+
+
+@accounts.command("list")
+def show() -> None:
+    """Show connected accounts. An asterisk marks the default."""
+    settings = Settings.load()
+    for name in settings.accounts:
+        typer.echo(("* " if settings.default == name else "") + name)
+
+
+@accounts.command()
+def default(username: str) -> None:
+    """Select the default for future operations."""
+    settings = Settings.load()
+    settings.select(username)
+    settings.default = username
+    settings.save()
+    typer.echo(username)
+
+
+@accounts.command()
+def remove(username: str) -> None:
+    """Disconnect one account."""
+    Settings.load().remove(username)
+    typer.echo(username)
+
+
+@accounts.command()
+def refresh(username: str) -> None:
+    """Renew an eligible long-lived token."""
+    asyncio.run(Settings.load().refresh(username))
+    typer.echo(f"Refreshed {username}")
+
+
+@app.command()
+def serve() -> None:
+    """Run the local stdio MCP server."""
+    from instagram_mcp.server import run  # noqa: PLC0415 - CLI does not load MCP
+
+    asyncio.run(run())

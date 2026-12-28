@@ -1,1 +1,1 @@
-"""TODO: что это за пакет."""
+"""Local MCP tools for the Instagram professional API."""

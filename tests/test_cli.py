@@ -1,8 +1,9 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-CLI = Path(sys.executable).with_name("instagram-mcp")
+CLI = os.environ.get("INSTAGRAM_TEST_CLI", str(Path(sys.executable).with_name("instagram-mcp")))
 
 
 def test_help() -> None:
@@ -45,4 +46,12 @@ def test_manage(env: dict[str, str]) -> None:
 
 def test_refresh(env: dict[str, str]) -> None:
     cli(env, "add", token="first-token")
+    assert "Refreshed alice" in cli(env, "refresh", "alice")
+
+
+def test_reassigned_username(env: dict[str, str]) -> None:
+    cli(env, "add", token="first-token")
+    cli(env, "default", "alice")
+    assert "different" in cli(env, "add", token="collision")
+    assert "* alice" in cli(env, "list")
     assert "Refreshed alice" in cli(env, "refresh", "alice")

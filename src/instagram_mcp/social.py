@@ -169,3 +169,39 @@ class Attachment(Direct):
 
 
 SOCIAL.update(send_message=Text, mark_seen=Seen, send_attachment=Attachment)
+
+
+class Replies(Page):
+    """Continue reading replies to one comment with its nested cursor."""
+
+    scope: ClassVar[str] = "manage_comments"
+    comment_id: Identifier
+
+    @override
+    async def execute(self, graph: Graph) -> Data:
+        """Fetch one page of replies."""
+        return await self.page(
+            graph, f"{self.comment_id}/replies", "id,text,from,timestamp,parent_id,hidden"
+        )
+
+
+SOCIAL["list_replies"] = Replies
+
+
+class Contact(Tool):
+    """Read an eligible Direct participant's profile using an Instagram-scoped ID."""
+
+    scope: ClassVar[str] = "manage_messages"
+    recipient_id: Identifier
+
+    @override
+    async def execute(self, graph: Graph) -> Data:
+        """Request only profile fields permitted by the messaging API."""
+        fields = (
+            "name,username,profile_pic,follower_count,is_user_follow_business,"
+            "is_business_follow_user,is_verified_user"
+        )
+        return await graph.request(self.recipient_id, {"fields": fields})
+
+
+SOCIAL["get_contact_profile"] = Contact

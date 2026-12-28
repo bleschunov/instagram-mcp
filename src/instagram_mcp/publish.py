@@ -12,7 +12,7 @@ from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 
 from instagram_mcp.delivery import expose
-from instagram_mcp.graph import UNKNOWN, Data, Error, Graph
+from instagram_mcp.graph import Data, Error, Graph, UnknownOutcomeError
 from instagram_mcp.tools import Identifier, Tool
 
 
@@ -32,7 +32,7 @@ def check_range(label: str, value: float, low: float, high: float) -> None:
         raise Error(msg)
 
 
-def jpeg(path: Path, *, feed: bool = True) -> None:
+def jpeg(path: Path, *, feed: bool = True) -> list[str]:
     """Inspect the actual JPEG rather than trusting a file extension."""
     check_range("JPEG size (bytes)", path.stat().st_size, 1, 8_000_000)
     try:
@@ -42,6 +42,9 @@ def jpeg(path: Path, *, feed: bool = True) -> None:
                 check_range("width", width, 320, 1440)
                 check_range("aspect ratio", width / height, 0.8, 1.91)
             image.load()
+            if not feed and width * 16 != height * 9:
+                return [f"{width}x{height}: Instagram recommends 9:16 to avoid cropping."]
+            return []
     except (OSError, Image.DecompressionBombError) as exc:
         msg = "Expected a valid JPEG file."
         raise Error(msg) from exc
@@ -58,7 +61,21 @@ class Trial(BaseModel, extra="forbid"):
     graduation_strategy: Literal["MANUAL", "SS_PERFORMANCE"]
 
 
-class Feed(Tool):
+class Publication(Tool):
+    """Shared scope and local validation result for every publication."""
+
+    scope: ClassVar[str] = "content_publish"
+    dry_run: bool = Field(
+        default=False, description="Validate locally without opening a public link or publishing."
+    )
+
+    @staticmethod
+    def validation(warnings: list[str] | None = None) -> Data:
+        """Return local checks without promising remote success."""
+        return {"valid": True, "warnings": warnings or []}
+
+
+class Feed(Publication):
     """Shared options for Feed posts and Reels."""
 
     caption: str | None = Field(None, max_length=2200)
@@ -89,9 +106,7 @@ class Photo(Feed):
 
     alt_text: str | None = Field(None, max_length=1000)
 
-    scope: ClassVar[str] = "content_publish"
     path: str
-    dry_run: bool = False
 
     @override
     async def execute(self, graph: Graph) -> Data:
@@ -99,7 +114,7 @@ class Photo(Feed):
         path = await asyncio.to_thread(local, self.path)
         await asyncio.to_thread(jpeg, path)
         if self.dry_run:
-            return {"valid": True}
+            return self.validation()
         async with expose([path]) as urls:
             fields: Data = {"image_url": urls[0], **self.options()}
             return await publish(graph, fields)
@@ -133,16 +148,15 @@ async def publish(graph: Graph, fields: Data) -> Data:
         result = await graph.request(f"{graph.uid}/media_publish", {"creation_id": cid}, "POST")
         if result.get("id"):
             return result
-    except Error as exc:
-        if str(exc) != UNKNOWN:
-            raise
+    except UnknownOutcomeError:
+        pass
     try:
         state = await graph.request(cid, {"fields": "status_code"})
     except Error:
-        raise Error(UNKNOWN) from None
+        raise UnknownOutcomeError from None
     if state.get("status_code") == "PUBLISHED":
         return {"status": "published", "container_id": cid}
-    raise Error(UNKNOWN)
+    raise UnknownOutcomeError
 
 
 def video(path: Path, *, story: bool = False) -> None:
@@ -203,10 +217,8 @@ def video(path: Path, *, story: bool = False) -> None:
 class Reel(Feed):
     """Publish a local video as a Reel. The optional cover must be a local JPEG."""
 
-    scope: ClassVar[str] = "content_publish"
     path: str
     cover: str | None = None
-    dry_run: bool = False
     share_to_feed: bool = False
     thumb_offset: int | None = Field(None, ge=0)
     audio_name: str | None = None
@@ -217,14 +229,15 @@ class Reel(Feed):
         """Check all inputs before uploading."""
         paths = [await asyncio.to_thread(local, self.path)]
         await asyncio.to_thread(video, paths[0])
+        warnings = []
         if self.cover:
             if self.thumb_offset is not None:
                 msg = "Use either cover or thumb_offset."
                 raise Error(msg)
             paths.append(await asyncio.to_thread(local, self.cover))
-            await asyncio.to_thread(jpeg, paths[1], feed=False)
+            warnings = await asyncio.to_thread(jpeg, paths[1], feed=False)
         if self.dry_run:
-            return {"valid": True}
+            return self.validation(warnings)
         async with expose(paths) as urls:
             fields = self.options()
             fields.update(media_type="REELS", video_url=urls[0])
@@ -233,23 +246,20 @@ class Reel(Feed):
             return await publish(graph, fields)
 
 
-def inspect_item(value: str, *, story: bool = False) -> tuple[Path, str]:
+def inspect_item(value: str, *, story: bool = False) -> tuple[Path, str, list[str]]:
     """Classify and validate a local item."""
     path = local(value)
     if path.suffix.lower() in {".mov", ".mp4"}:
         video(path, story=story)
-        return path, "video_url"
-    jpeg(path, feed=not story)
-    return path, "image_url"
+        return path, "video_url", []
+    return path, "image_url", jpeg(path, feed=not story)
 
 
 class Carousel(Feed):
     """Publish 2 to 20 local JPEG and video files in the supplied order."""
 
-    scope: ClassVar[str] = "content_publish"
     item_alt_text: dict[str, Annotated[str, Field(max_length=1000)]] = Field(default_factory=dict)
     paths: list[str] = Field(min_length=2, max_length=20)
-    dry_run: bool = False
 
     @override
     async def execute(self, graph: Graph) -> Data:
@@ -268,10 +278,10 @@ class Carousel(Feed):
                 msg = f"Carousel item {index}: alternative text requires an image."
                 raise Error(msg)
         if self.dry_run:
-            return {"valid": True}
+            return self.validation()
         ids: list[str] = []
-        async with expose([path for path, _ in items]) as urls:
-            for (_, kind), url in zip(items, urls, strict=True):
+        async with expose([path for path, _, _ in items]) as urls:
+            for (_, kind, _), url in zip(items, urls, strict=True):
                 fields: Data = {kind: url, "is_carousel_item": True}
                 if kind == "video_url":
                     fields["media_type"] = "VIDEO"
@@ -283,21 +293,19 @@ class Carousel(Feed):
             return await publish(graph, parent)
 
 
-class Story(Tool):
+class Story(Publication):
     """Publish a local JPEG or a short video to business account Stories."""
 
-    scope: ClassVar[str] = "content_publish"
     path: str
-    dry_run: bool = False
 
     @override
     async def execute(self, graph: Graph) -> Data:
         """Reject ineligible accounts before staging files."""
-        path, kind = await asyncio.to_thread(inspect_item, self.path, story=True)
+        path, kind, warnings = await asyncio.to_thread(inspect_item, self.path, story=True)
         if self.dry_run:
-            return {"valid": True}
+            return self.validation(warnings)
         profile = await graph.request("me", {"fields": "account_type"})
-        if profile.get("account_type") != "BUSINESS":
+        if str(profile.get("account_type")).upper() != "BUSINESS":
             msg = "Stories require a business account."
             raise Error(msg)
         async with expose([path]) as urls:

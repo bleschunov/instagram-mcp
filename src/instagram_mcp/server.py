@@ -32,10 +32,14 @@ async def catalogue() -> list[types.Tool]:
     ]
 
 
-def rejected(message: str) -> types.CallToolResult:
+def rejected(
+    message: str, code: str = "operation_failed", **details: object
+) -> types.CallToolResult:
     """Report an operation error without an SDK traceback."""
     return types.CallToolResult(
-        isError=True, content=[types.TextContent(type="text", text=message)]
+        isError=True,
+        structuredContent={"error": {"code": code, "message": message, **details}},
+        content=[types.TextContent(type="text", text=message)],
     )
 
 
@@ -55,9 +59,9 @@ async def invoke(name: str, arguments: Data) -> Data | types.CallToolResult:
         return await command.execute(client)
     except ValidationError as exc:
         issue = exc.errors(include_input=False)[0]
-        return rejected(f"Invalid {issue['loc']}: {issue['msg']}")
+        return rejected(f"Invalid {issue['loc']}: {issue['msg']}", "invalid_input")
     except Error as exc:
-        return rejected(str(exc))
+        return rejected(str(exc), exc.code, **exc.details)
     except Exception:  # noqa: BLE001 - isolate failures and redact provider details
         event("operation_failed")
         return rejected("Operation failed. Check configuration and keyring availability.")
@@ -75,6 +79,13 @@ async def renew() -> None:
             if time.time() >= settings.refresh_after.get(uid, 0):
                 try:
                     await settings.refresh(name)
+                except Error as exc:
+                    if exc.code == "token_invalid":
+                        event(
+                            "token_invalid", account=name, action="Run instagram-mcp account add."
+                        )
+                    else:
+                        event("refresh_failed", account=name)
                 except Exception:  # noqa: BLE001 - isolate failures and redact provider details
                     event("refresh_failed")
         await asyncio.sleep(3600)

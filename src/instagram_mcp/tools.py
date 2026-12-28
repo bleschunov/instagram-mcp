@@ -8,7 +8,7 @@ from typing import Annotated, ClassVar, Literal, override
 import httpx
 from pydantic import BaseModel, Field
 
-from instagram_mcp.graph import PROFILE, Data, Error, Graph
+from instagram_mcp.graph import PROFILE, READ_DELAYS, Data, Error, Graph
 
 
 class Tool(BaseModel, extra="forbid", strict=True):
@@ -63,7 +63,7 @@ class Capabilities(Tool):
         for name, tool in TOOLS.items():
             if tool is Capabilities or "instagram_business_" + tool.scope not in scopes:
                 continue
-            if name == "publish_story" and profile.get("account_type") != "BUSINESS":
+            if name == "publish_story" and str(profile.get("account_type")).upper() != "BUSINESS":
                 continue
             available.append(name)
         return {
@@ -165,21 +165,36 @@ class Download(Media):
         directory = directory.resolve()
         ext = ".mp4" if data.get("media_type") == "VIDEO" else ".jpg"
         await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
-        async with httpx.AsyncClient() as client, client.stream("GET", url) as response:
-            if not response.is_success:
-                msg = "Media not available for download."
-                raise Error(msg)
-            with tempfile.NamedTemporaryFile(
-                dir=directory, prefix=f"{self.media_id}-", suffix=ext, delete=False
-            ) as f:
+        async with httpx.AsyncClient() as client:
+            for delay in READ_DELAYS:
+                if delay:
+                    await asyncio.sleep(delay)
                 try:
-                    async for chunk in response.aiter_bytes():
-                        await asyncio.to_thread(f.write, chunk)
-                    f.flush()
-                except BaseException:
-                    f.close()
-                    await asyncio.to_thread(Path(f.name).unlink)
-                    raise
+                    async with client.stream("GET", url) as response:
+                        if response.is_server_error:
+                            continue
+                        if not response.is_success:
+                            msg = "Media not available for download."
+                            raise Error(msg)
+                        return await self.save(response, directory, ext)
+                except httpx.TransportError:
+                    continue
+        msg = "Download unavailable after three retries."
+        raise Error(msg)
+
+    async def save(self, response: httpx.Response, directory: Path, ext: str) -> Data:
+        """Leave only complete files on disk."""
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=f"{self.media_id}-", suffix=ext, delete=False
+        ) as f:
+            try:
+                async for chunk in response.aiter_bytes():
+                    await asyncio.to_thread(f.write, chunk)
+                f.flush()
+            except BaseException:
+                f.close()
+                await asyncio.to_thread(Path(f.name).unlink)
+                raise
         if not (await asyncio.to_thread(Path(f.name).stat)).st_size:
             await asyncio.to_thread(Path(f.name).unlink)
             msg = "Empty download."

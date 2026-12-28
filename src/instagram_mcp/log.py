@@ -6,9 +6,19 @@ import sys
 from typing import Literal
 
 
-def event(name: Literal["started", "stopped", "refresh_failed", "operation_failed"]) -> None:
+def event(
+    name: Literal["started", "stopped", "refresh_failed", "operation_failed", "token_invalid"],
+    *,
+    account: str | None = None,
+    action: str | None = None,
+) -> None:
     """Emit only predefined events, never SDK request payloads."""
-    sys.stderr.write(json.dumps({"event": name}) + "\n")
+    payload: dict[str, str] = {"event": name}
+    if account:
+        payload["account"] = account
+    if action:
+        payload["action"] = action
+    sys.stderr.write(json.dumps(payload) + "\n")
 
 
 def configure_logging() -> None:

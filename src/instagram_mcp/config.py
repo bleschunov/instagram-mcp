@@ -49,6 +49,9 @@ class Settings(BaseModel):
         if not uid.isdecimal() or not isinstance(name, str) or not name:
             msg = "Instagram did not return a professional account."
             raise Error(msg)
+        if name in self.accounts and self.accounts[name] != uid:
+            msg = "Username belongs to a different account. Remove the old account explicitly."
+            raise Error(msg)
         keyring.set_password(SERVICE, uid, token)
         if keyring.get_password(SERVICE, uid) != token:
             msg = "Unable to save token to keyring."

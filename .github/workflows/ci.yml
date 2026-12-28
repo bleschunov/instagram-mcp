@@ -20,7 +20,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: make check
       - run: uv build
-      - run: uvx --isolated --from dist/*.whl instagram-mcp --help
+      - name: Test the installed wheel through CLI and stdio
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/smoke"
+          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" dist/*.whl
+          export INSTAGRAM_TEST_CLI="$RUNNER_TEMP/smoke/bin/instagram-mcp"
+          uv run --frozen pytest -q -k 'test_help or test_profile or test_publish'
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'release'
         with:

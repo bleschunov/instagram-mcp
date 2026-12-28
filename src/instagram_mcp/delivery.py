@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -100,10 +101,11 @@ async def expose(paths: list[Path]) -> AsyncIterator[list[str]]:
     settings = Settings.load()
     with tempfile.TemporaryDirectory() as directory:
         assets = await asyncio.to_thread(stage, directory, paths)
+        expires = time.time() + 600
 
         async def serve(request: web.Request) -> web.FileResponse:
             path = assets.get(request.match_info["key"])
-            if path is None:
+            if path is None or time.time() >= expires:
                 raise web.HTTPNotFound
             return web.FileResponse(
                 path,
@@ -118,7 +120,7 @@ async def expose(paths: list[Path]) -> AsyncIterator[list[str]]:
             site = web.TCPSite(runner, "127.0.0.1", settings.port if settings.public_url else 0)
             await site.start()
             port = runner.addresses[0][1]
-            async with endpoint(port, settings.public_url) as base, asyncio.timeout(600):
+            async with endpoint(port, settings.public_url) as base:
                 yield [f"{base}/{key}" for key in assets]
         except TimeoutError:
             msg = "Media transfer timed out. Check Instagram before retrying."

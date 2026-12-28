@@ -64,6 +64,7 @@ Meta. To publish, repeat with `dry_run` set to false (the default). A successful
 write normally returns a media ID. If the response was lost, a confirmed
 container can instead return a published status. For `unknown_outcome`, check
 Instagram before retrying. The server never automatically replays a write.
+Failures include an error object with a stable code and a human-readable message.
 Read requests retry transient failures up to three times. Respect rate-limit
 errors and the Retry-After value if supplied.
 
@@ -116,8 +117,8 @@ List tools take limit (default 20) and cursor. Request the next page explicitly.
 | download_media | Supply media_id, optional zero-based index and output_path directory. Default is ~/Downloads/instagram-mcp. Returns an absolute path. Some media URLs are withheld by Meta. |
 | get_account_insights, get_media_insights | instagram_business_manage_insights. Supply metrics, and where supported a period and Unix since/until timestamps. Empty data is distinct from zero. |
 | publish_photo, publish_reel, publish_carousel, publish_story | instagram_business_content_publish. Stories require a business account here. |
-| list_comments, reply_to_comment, hide_comment, delete_comment, set_comments_enabled | instagram_business_manage_comments. Use hide=false to restore visibility. |
-| list_conversations, list_messages, send_message, send_attachment, mark_seen | instagram_business_manage_messages. Use the participant's Instagram-scoped recipient_id for replies, not the conversation ID. Respect Meta's messaging window. Message details are limited to the most recent 20. |
+| list_comments, list_replies, reply_to_comment, hide_comment, delete_comment, set_comments_enabled | instagram_business_manage_comments. Use hide=false to restore visibility. |
+| get_contact_profile, list_conversations, list_messages, send_message, send_attachment, mark_seen | instagram_business_manage_messages. Use the participant's Instagram-scoped recipient_id for replies, not the conversation ID. Respect Meta's messaging window. Message details are limited to the most recent 20. |
 
 [Publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing)
 accepts local files only. Use JPEG for photos and covers, H.264 or HEVC in
@@ -132,6 +133,7 @@ share_to_feed, audio_name and trial_params. Read the live tool schemas for detai
 
 - This integration does not expose [Business Discovery](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/business_discovery),
   arbitrary profile or hashtag search, or private profiles visible only in the app.
+  You can look up eligible [Direct participants](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/user-profile) by Instagram-scoped ID.
   The selected login does not provide general tagging or ads features.
 - [Media deletion](https://developers.facebook.com/documentation/instagram-platform/reference/instagram-media)
   and [restricted likes](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/user-likes)

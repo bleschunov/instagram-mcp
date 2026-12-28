@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,13 +63,17 @@ async def graph(_self: object, request: httpx.Request) -> httpx.Response:
             200,
             json={
                 "user_id": "11" if token in {"first-token", "renewed-token"} else "22",
-                "username": "alice" if token in {"first-token", "renewed-token"} else "bob",
+                "username": "alice"
+                if token in {"first-token", "renewed-token", "collision"}
+                else "bob",
                 "account_type": "BUSINESS",
                 "name": "Refreshed" if token == "renewed-token" else "Initial",
             },
         )
     if request.url.path.endswith("/33/comments"):
         return httpx.Response(200, json={"data": [{"id": "44"}]})
+    if request.url.path.endswith("/44/replies") and request.url.params.get("after") == "next":
+        return httpx.Response(200, json={"data": [{"id": "45", "internal": "omit"}]})
     if request.url.path.endswith("/44/replies") and json.loads(request.content) == {
         "message": "hello"
     }:
@@ -94,7 +99,14 @@ patch.object(httpx.AsyncHTTPTransport, "handle_async_request", graph).start()
 
 def other(request: httpx.Request) -> httpx.Response:
     if request.url.host == "example.cdninstagram.com":
+        if not (root / "second_attempt").exists():
+            (root / "second_attempt").touch()
+            return httpx.Response(503)
         return httpx.Response(200, content=b"test photo")
+    return media(request)
+
+
+def media(request: httpx.Request) -> httpx.Response:
     path = request.url.path.split("/", 2)[-1]
     query = request.url.params
     if path == "me/conversations" and query.get("platform") == "instagram":
@@ -105,6 +117,8 @@ def other(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": [{"name": "reach", "values": [{"value": 0}]}]})
     if path == "33/insights" and query.get("metric") == "views":
         return httpx.Response(200, json={"data": []})
+    if path == "55" and "follower_count" in query["fields"]:
+        return httpx.Response(200, json={"username": "visitor", "follower_count": 3})
     if path == "35":
         return httpx.Response(
             200,
@@ -151,6 +165,8 @@ async def post(request: httpx.Request) -> httpx.Response:
         )
     body = json.loads(request.content)
     if request.url.path.endswith("/media_publish"):
+        with (root / "writes").open("a") as log:
+            log.write("publish\n")
         if (root / "disconnect").exists():
             if (root / "published").exists():
                 (root / "checked").touch()
@@ -173,6 +189,15 @@ async def post(request: httpx.Request) -> httpx.Response:
             assert res.status == 404
         for key in ("image_url", "video_url", "cover_url"):
             if key in body:
+                if (root / "advance").exists():
+                    patch.object(time, "time", return_value=time.time() + 601).start()
+                    async with session.get(
+                        body[key].replace("https://test.invalid", base)
+                    ) as expired:
+                        if expired.status != 404:
+                            return httpx.Response(400)
+                        msg = "lost"
+                        raise httpx.ReadTimeout(msg)
                 async with session.get(body[key].replace("https://test.invalid", base)) as res:
                     assert (
                         await res.read()

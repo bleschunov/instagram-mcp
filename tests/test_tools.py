@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-CLI = str(Path(sys.executable).with_name("instagram-mcp"))
+CLI = os.environ.get("INSTAGRAM_TEST_CLI", str(Path(sys.executable).with_name("instagram-mcp")))
 
 
 @pytest.fixture
@@ -61,6 +62,8 @@ async def call(client: ClientSession, name: str, **params: object) -> dict[str, 
 async def error(client: ClientSession, name: str, **params: object) -> str:
     result = await client.call_tool(name, params)
     assert result.isError
+    assert result.structuredContent is not None
+    assert result.structuredContent["error"]["message"] == result.content[0].text  # type: ignore[union-attr]
     item = result.content[0]
     assert isinstance(item, TextContent)
     return item.text
@@ -155,6 +158,7 @@ async def test_publish(client: ClientSession, tmp_path: Path) -> None:
     (tmp_path / "disconnect").touch()
     assert "unknown_outcome" in await error(client, "publish_photo", **args)
     (tmp_path / "published").touch()
+    assert (tmp_path / "writes").read_text().splitlines() == ["publish", "publish"]
     assert (await call(client, "publish_photo", **args))["status"] == "published"
 
 
@@ -324,3 +328,26 @@ async def test_refresh_at_start(env: dict[str, str], tmp_path: Path) -> None:
         async with asyncio.timeout(4):
             while (await call(session, "get_profile")).get("name") != "Refreshed":  # noqa: ASYNC110 - external process
                 await asyncio.sleep(0.05)
+
+
+async def test_expiry(client: ClientSession, tmp_path: Path) -> None:
+    configure(tmp_path)
+    (tmp_path / "advance").touch()
+    assert "unknown_outcome" in await error(client, "publish_photo", path=photo(tmp_path))
+
+
+async def test_replies(client: ClientSession) -> None:
+    assert (await call(client, "list_replies", comment_id="44", cursor="next"))["items"] == [
+        {"id": "45"}
+    ]
+
+
+async def test_contact(client: ClientSession) -> None:
+    profile = await call(client, "get_contact_profile", recipient_id="55")
+    assert profile == {"username": "visitor", "follower_count": 3}
+    assert "Permission" in await error(client, "get_contact_profile", recipient_id="403")
+
+
+async def test_story_aspect(client: ClientSession, tmp_path: Path) -> None:
+    result = await call(client, "publish_story", path=photo(tmp_path), dry_run=True)
+    assert "9:16" in str(result["warnings"])

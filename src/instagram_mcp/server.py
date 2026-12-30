@@ -9,11 +9,12 @@ from mcp.server.stdio import stdio_server
 from pydantic import ValidationError
 
 from instagram_mcp.config import Settings
-from instagram_mcp.graph import Data, Error
+from instagram_mcp.graph import Data, Error, Provider
 from instagram_mcp.log import event
 from instagram_mcp.publish import Carousel, Photo, Reel, Story
 from instagram_mcp.social import SOCIAL
 from instagram_mcp.tools import TOOLS, Tool
+from instagram_mcp.unified import verify_owner
 
 TOOLS.update(SOCIAL)
 TOOLS["publish_photo"] = Photo
@@ -25,7 +26,7 @@ server = Server("instagram-mcp")
 
 
 async def catalogue() -> list[types.Tool]:
-    """Expose only the operations implemented for Instagram Login."""
+    """Expose operations implemented for connected accounts."""
     return [
         types.Tool(name=name, description=tool.__doc__, inputSchema=tool.model_json_schema())
         for name, tool in TOOLS.items()
@@ -56,6 +57,8 @@ async def invoke(name: str, arguments: Data) -> Data | types.CallToolResult:
     try:
         command = parse(name, arguments)
         client = await asyncio.to_thread(Settings.load().client, command.account)
+        if client.unified:
+            await verify_owner(client, arguments)
         return await command.execute(client)
     except ValidationError as exc:
         issue = exc.errors(include_input=False)[0]
@@ -76,6 +79,8 @@ async def renew() -> None:
     while True:
         settings = Settings.load()
         for name, uid in settings.accounts.items():
+            if settings.provider(uid) == Provider.UNIFIED:
+                continue
             if time.time() >= settings.refresh_after.get(uid, 0):
                 try:
                     await settings.refresh(name)

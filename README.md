@@ -1,7 +1,7 @@
 # Instagram MCP
 
 Run an Instagram professional account from a local MCP client. The server uses
-Instagram Login and the official Meta Graph API v27.0. It speaks MCP over stdio.
+Instagram Login or Unified Login with the official Meta Graph API v27.0. It speaks MCP over stdio.
 No database, webhooks, Docker daemon or always-on service is required.
 
 **Actions run immediately.** The MCP server does not ask for confirmation, even
@@ -15,7 +15,7 @@ Install [uv](https://docs.astral.sh/uv/) and use Python 3.14. Install ffprobe
 (from FFmpeg) for videos and cloudflared for automatic media delivery. On macOS
 you can install these with Homebrew.
 
-1. Register your own Meta developer app and configure
+1. Register your own Meta developer app. For a business portfolio, follow the [Unified Login](#unified-login) steps below. For the original flow, configure
    [Instagram Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login).
    Add your professional account to the app, accept the invitation if needed and
    generate a long-lived Instagram user token. Use an account and permissions
@@ -50,6 +50,50 @@ and configure the command as `uvx` with arguments
 `["--from", "bleschunov-instagram-mcp", "instagram-mcp", "serve"]`.
 Always specify the distribution. The PyPI name `instagram-mcp` belongs to another project.
 
+## Unified Login
+
+Use an existing [Unified Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started)
+business integration system user token. In the app dashboard choose **Manage messaging
+& content on Instagram → Customize → API setup with Unified login → Generate access tokens**.
+Grant access to the intended professional account. Import only the token via the hidden
+prompt. No server-side OAuth callback or app secret is needed for this CLI workflow.
+
+```sh
+uv sync --frozen
+# Optional, shows assigned usernames without persisting the token
+uv run instagram-mcp account discover
+uv run instagram-mcp account add --provider unified --account your_username
+uv run instagram-mcp account list
+uv run instagram-mcp account doctor your_username
+```
+
+The connector uses graph.facebook.com, discovers assigned accounts through
+`/me/assigned_instagram_accounts` and verifies the selected profile by its numeric ID.
+If more than one account is available, specify the username. Each invocation stores only
+the selected connection. A token can still cover multiple assets. Grant the narrowest
+portfolio access you need. Use explicit account names on every tool call. To switch
+providers for the same local account, first confirm the new assignment with discover
+and intentionally remove the old connection. Existing Instagram Login records keep
+their original keyring entries. The legacy command is `account add --provider instagram`
+or simply `account add`.
+
+`account doctor USERNAME` checks identity, media access and the publishing quota
+with GET requests only. A zero exit means all three checks succeeded.
+`publishing=unverified` exits nonzero and leaves a verified read connection intact.
+The quota is usage over the last day. A successful check does not guarantee that a
+particular publication will be accepted. Neither a tunnel nor a real post is involved.
+Check the provider, assigned asset and token expiry on error 190. Error 100 during
+discovery can mean the token does not support the assigned accounts endpoint.
+
+[Unified permissions](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/permissions)
+use `instagram_basic`, `instagram_content_publish`, `instagram_manage_insights`,
+`instagram_manage_comments` and `instagram_manage_messages`. If Meta does not expose
+a system user's grant list, capabilities report only the profile and publishing access
+verified by direct reads. Meta decides Story eligibility for Unified Login.
+[Expiration](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication)
+depends on the business configuration. Replace a revoked or expired Unified token with
+the same add command. Instagram Login refresh is never attempted for Unified tokens.
+
 ## First publication
 
 Ask your agent to call `get_profile`, then `get_capabilities`. For a local JPEG,
@@ -70,10 +114,10 @@ errors and the Retry-After value if supplied.
 
 ## Accounts and privacy
 
-Repeat account add for another account or to replace an expired token. Use
+Repeat account add for another account or to replace an expired token. For Instagram Login use
 `account refresh USERNAME` to renew an eligible token and `account remove USERNAME`
 to disconnect it locally. Removing a credential does not revoke it at Meta.
-The server checks renewal on startup and hourly while running. For imported
+For Instagram Login the server checks renewal on startup and hourly while running. For imported
 tokens with unknown age the first automatic attempt is after one day. Subsequent
 renewals are due seven days before the reported expiry. An expired token needs
 a new login at Meta. There is no renewal while the server is stopped.
@@ -106,7 +150,8 @@ at a time.
 
 ## Operations and permissions
 
-All operations require instagram_business_basic. Additional scopes depend on
+The following scope names are for Instagram Login. For Unified Login see the mapping above.
+Instagram Login requires instagram_business_basic. Additional scopes depend on
 the operation. Meta can still reject individual objects, recipients and formats.
 List tools take limit (default 20) and cursor. Request the next page explicitly.
 

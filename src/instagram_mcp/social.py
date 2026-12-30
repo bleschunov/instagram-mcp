@@ -1,4 +1,4 @@
-"""Interactions supported by Instagram Login."""
+"""Interactions for connected Instagram accounts."""
 
 import asyncio
 from typing import TYPE_CHECKING, ClassVar, Literal, override
@@ -98,7 +98,10 @@ class Conversations(Page):
     async def execute(self, graph: Graph) -> Data:
         """Include participant IDs for replies."""
         return await self.page(
-            graph, "me/conversations", "id,updated_time,participants", platform="instagram"
+            graph,
+            f"{graph.profile_path}/conversations",
+            "id,updated_time,participants",
+            platform="instagram",
         )
 
 

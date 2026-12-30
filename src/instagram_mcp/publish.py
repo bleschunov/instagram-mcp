@@ -304,9 +304,10 @@ class Story(Publication):
         path, kind, warnings = await asyncio.to_thread(inspect_item, self.path, story=True)
         if self.dry_run:
             return self.validation(warnings)
-        profile = await graph.request("me", {"fields": "account_type"})
-        if str(profile.get("account_type")).upper() != "BUSINESS":
-            msg = "Stories require a business account."
-            raise Error(msg)
+        if not graph.unified:
+            profile = await graph.request("me", {"fields": "account_type"})
+            if str(profile.get("account_type")).upper() != "BUSINESS":
+                msg = "Stories require a business account."
+                raise Error(msg)
         async with expose([path]) as urls:
             return await publish(graph, {"media_type": "STORIES", kind: urls[0]})

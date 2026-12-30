@@ -12,6 +12,8 @@ import keyring
 import platformdirs
 
 root = Path(os.environ["TEST_HOME"])
+# Keep local HTTP transport doubles independent of host proxy packages.
+patch("httpx._client.get_environment_proxies", return_value={}).start()
 platformdirs.user_config_path = lambda *_args, **_kwargs: root
 
 
@@ -30,6 +32,15 @@ patch.object(keyring, "delete_password", lambda s, u: credential(s, u).unlink())
 
 async def graph(_self: object, request: httpx.Request) -> httpx.Response:
     token = request.headers.get("authorization", "").removeprefix("Bearer ")
+    if token.startswith("unified-"):
+        return await unified(request, token)
+    if request.url.host == "graph.facebook.com":
+        msg = "Wrong host for Instagram Login."
+        raise AssertionError(msg)
+    return await instagram(request, token)
+
+
+async def instagram(request: httpx.Request, token: str) -> httpx.Response:
     if (
         request.url.path == "/refresh_access_token"
         and request.url.params.get("access_token") == "first-token"
@@ -204,3 +215,59 @@ async def post(request: httpx.Request) -> httpx.Response:
                         == (root / ("test.mp4" if key == "video_url" else "photo.jpg")).read_bytes()
                     )
     return httpx.Response(200, json={"id": "77"})
+
+
+async def unified(request: httpx.Request, token: str) -> httpx.Response:
+    assert request.url.host == "graph.facebook.com"
+    assert "access_token" not in request.url.params
+    path = request.url.path.removeprefix("/v27.0/")
+    with (root / "unified-requests").open("a") as log:
+        log.write(f"{request.method} {path}\n")
+    if token == "unified-bad":
+        return httpx.Response(
+            401, json={"error": {"code": 190, "error_subcode": 463, "message": token}}
+        )
+    if path == "me/assigned_instagram_accounts":
+        if token == "unified-empty":
+            return httpx.Response(200, json={"data": []})
+        if token == "unified-single" or request.url.params.get("after") == "next":
+            return httpx.Response(200, json={"data": [{"id": "99", "username": "carol"}]})
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"id": "88", "username": "dev"}],
+                "paging": {"next": "https://untrusted.invalid/", "cursors": {"after": "next"}},
+            },
+        )
+    if path in {"54", "24", "25"}:
+        return unified_object(path, request)
+    if path == "99":
+        assert "account_type" not in request.url.params["fields"]
+        return httpx.Response(
+            200, json={"id": "999" if token == "unified-wrong" else "99", "username": "carol"}
+        )
+    if path == "99/media" and request.method == "GET":
+        return httpx.Response(200, json={"data": []})
+    if path == "99/content_publishing_limit":
+        if (root / "deny-publishing").exists():
+            return httpx.Response(403, json={"error": {"code": 200}})
+        return httpx.Response(200, json={"data": [{"quota_usage": 0}]})
+    if path == "me/permissions" and (root / "grants").exists():
+        return httpx.Response(
+            200, json={"data": [{"permission": "instagram_manage_insights", "status": "granted"}]}
+        )
+    if path in {"99/media", "99/media_publish", "77"}:
+        return await post(request)
+    if path == "99/conversations":
+        return httpx.Response(200, json={"data": []})
+    return httpx.Response(400, json={"error": {"code": 100}})
+
+
+def unified_object(path: str, request: httpx.Request) -> httpx.Response:
+    if path == "54" and request.method == "GET":
+        return httpx.Response(200, json={"media": {"id": "24"}})
+    if path in {"24", "25"} and request.url.params.get("fields") == "owner":
+        return httpx.Response(200, json={"owner": {"id": "88" if path == "24" else "99"}})
+    if path == "25":
+        return httpx.Response(200, json={"id": "25"})
+    return httpx.Response(400)

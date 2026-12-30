@@ -1,7 +1,8 @@
-"""Authenticated Instagram Login requests with bounded, read-only retries."""
+"""Authenticated Instagram API requests with bounded, read-only retries."""
 
 import asyncio
 from dataclasses import dataclass, field
+from enum import StrEnum
 from http import HTTPStatus
 
 import httpx
@@ -13,6 +14,13 @@ HOST = "https://graph.instagram.com"
 VERSION = "v27.0"
 PROFILE = "user_id,username,account_type"
 UNKNOWN = "unknown_outcome: verify on Instagram before retrying to avoid a duplicate."
+
+
+class Provider(StrEnum):
+    """Select the token family explicitly. Never probe a second host."""
+
+    INSTAGRAM = "instagram"
+    UNIFIED = "unified"
 
 
 class Error(Exception):
@@ -38,7 +46,14 @@ def failure(response: httpx.Response, data: Data, *, write: bool) -> Error:
     detail = data.get("error")
     code = detail.get("code") if isinstance(detail, dict) else None
     if code == INVALID_TOKEN or response.status_code == HTTPStatus.UNAUTHORIZED:
-        return Error("Token expired or invalid. Run instagram-mcp account add.", "token_invalid")
+        subcode = detail.get("error_subcode") if isinstance(detail, dict) else None
+        return Error(
+            f"Token expired or invalid (HTTP {response.status_code}, Meta "
+            f"{code if isinstance(code, int) else 'unknown'}, subcode "
+            f"{subcode if isinstance(subcode, int) else 'unknown'}). "
+            "Check the login provider and run instagram-mcp account add with --provider.",
+            "token_invalid",
+        )
     if response.status_code == HTTPStatus.TOO_MANY_REQUESTS or code in {4, 17, 32, 613, 80002}:
         wait = response.headers.get("Retry-After", "unknown")
         return Error(
@@ -67,14 +82,55 @@ class Graph:
 
     token: str = field(repr=False)
     uid: str = "me"
+    provider: Provider = Provider.INSTAGRAM
+
+    @property
+    def unified(self) -> bool:
+        """Whether this credential represents a business system user."""
+        return self.provider == Provider.UNIFIED
+
+    @property
+    def profile_path(self) -> str:
+        """Unified Login requires the assigned professional account ID."""
+        if self.unified and not self.uid.isdecimal():
+            msg = "Select a numeric Instagram account ID first."
+            raise Error(msg)
+        return self.uid if self.unified else "me"
+
+    async def profile(self, *, expanded: bool = False) -> Data:
+        """Read the account using fields supported by its provider."""
+        fields = "id,username" if self.unified else PROFILE + ",id"
+        if expanded:
+            fields += ",name,biography,website,followers_count,follows_count,media_count"
+            fields += ",profile_picture_url"
+        data = await self.request(self.profile_path, {"fields": fields})
+        if self.unified and str(data.get("id")) != self.uid:
+            msg = "Instagram returned a different account ID."
+            raise Error(msg)
+        return data
+
+    async def quota(self) -> int:
+        """Check publishing access without creating a container."""
+        data = await self.request(f"{self.uid}/content_publishing_limit", {"fields": "quota_usage"})
+        rows = data.get("data")
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            usage = rows[0].get("quota_usage")
+            if isinstance(usage, int) and not isinstance(usage, bool) and usage >= 0:
+                return usage
+        msg = "Missing publishing limit data."
+        raise Error(msg)
 
     async def request(
         self, path: str, params: Data | None = None, method: str = "GET", *, refresh: bool = False
     ) -> Data:
         """Keep credentials on the fixed Meta origin and never replay a write."""
-        url = f"{HOST}/{VERSION}/{path}"
+        host = "https://graph.facebook.com" if self.unified else HOST
+        url = f"{host}/{VERSION}/{path}"
         headers = {"Authorization": f"Bearer {self.token}"}
         query = {k: str(v) for k, v in (params or {}).items() if v is not None}
+        if refresh and self.unified:
+            msg = "Reconnect with account add --provider unified. Instagram refresh is unsupported."
+            raise Error(msg)
         if refresh:
             url = f"{HOST}/refresh_access_token"
             query = {"grant_type": "ig_refresh_token", "access_token": self.token}
@@ -137,6 +193,9 @@ def clean_links(value: object) -> None:
 # Only fields consumed by the tools or documented to their callers.
 PUBLIC_FIELDS = frozenset(
     [
+        "media",
+        "owner",
+        "quota_usage",
         "id",
         "user_id",
         "username",

@@ -351,3 +351,42 @@ async def test_contact(client: ClientSession) -> None:
 async def test_story_aspect(client: ClientSession, tmp_path: Path) -> None:
     result = await call(client, "publish_story", path=photo(tmp_path), dry_run=True)
     assert "9:16" in str(result["warnings"])
+
+
+async def test_unified_publish(client: ClientSession, env: dict[str, str], tmp_path: Path) -> None:
+    await asyncio.to_thread(
+        subprocess.run,
+        [CLI, "account", "add", "--provider", "unified", "--account", "carol"],
+        input="unified-shared\n",
+        env=env,
+        text=True,
+        check=True,
+    )
+    configure(tmp_path)
+    assert "Specify" in await error(client, "get_profile")
+    assert (await call(client, "get_profile", account="alice"))["username"] == "alice"
+    assert (await call(client, "get_profile", account="carol"))["id"] == "99"
+    assert not (await call(client, "list_media", account="carol"))["items"]
+    assert not (await call(client, "list_conversations", account="carol"))["items"]
+    caps = await call(client, "get_capabilities", account="carol")
+    assert caps["verified_scopes"] == ["basic", "content_publish"]
+    assert "publish_reel" in str(caps["available"])
+    (tmp_path / "grants").touch()
+    (tmp_path / "deny-publishing").touch()
+    caps = await call(client, "get_capabilities", account="carol")
+    assert caps["verified_scopes"] == ["basic", "manage_insights"]
+    assert "publish_reel" not in str(caps["available"])
+    (tmp_path / "deny-publishing").unlink()
+    args = {"account": "carol", "path": photo(tmp_path)}
+    assert (await call(client, "get_media", account="carol", media_id="25"))["id"] == "25"
+    assert "ownership" in await error(client, "delete_comment", account="carol", comment_id="54")
+    before = (tmp_path / "unified-requests").read_text()
+    assert "DELETE" not in before
+    assert (await call(client, "publish_photo", **args, dry_run=True))["valid"]
+    assert (tmp_path / "unified-requests").read_text() == before
+    assert (await call(client, "publish_photo", **args))["id"] == "88"
+    assert (tmp_path / "unified-requests").read_text().splitlines()[-3:] == [
+        "POST 99/media",
+        "GET 77",
+        "POST 99/media_publish",
+    ]

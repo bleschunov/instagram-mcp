@@ -8,7 +8,7 @@ from typing import Annotated, ClassVar, Literal, override
 import httpx
 from pydantic import BaseModel, Field
 
-from instagram_mcp.graph import PROFILE, READ_DELAYS, Data, Error, Graph
+from instagram_mcp.graph import READ_DELAYS, Data, Error, Graph
 
 
 class Tool(BaseModel, extra="forbid", strict=True):
@@ -28,17 +28,42 @@ class Profile(Tool):
     @override
     async def execute(self, graph: Graph) -> Data:
         """Fetch public counters and profile information."""
-        return await graph.request(
-            "me",
-            {
-                "fields": PROFILE
-                + ",id,name,biography,website,followers_count,follows_count,media_count,"
-                "profile_picture_url"
-            },
-        )
+        return await graph.profile(expanded=True)
 
 
 TOOLS: dict[str, type[Tool]] = {"get_profile": Profile}
+
+
+async def granted_scopes(graph: Graph) -> set[str]:
+    """Conservatively report verified capabilities if system-user grants are unavailable."""
+    try:
+        grants = await graph.request("me/permissions")
+    except Error as exc:
+        if not graph.unified or exc.code not in {"permission_denied", "meta_rejected"}:
+            raise
+        grants = {}
+    rows = grants.get("data")
+    prefix = "instagram_" if graph.unified else "instagram_business_"
+    scopes = {
+        row["permission"].removeprefix(prefix)
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and row.get("status") == "granted"
+        and isinstance(row.get("permission"), str)
+        and row["permission"].startswith(prefix)
+    }
+    if graph.unified:
+        # The caller already verified the selected profile. Confirm asset-level publishing.
+        scopes.add("basic")
+        scopes.discard("content_publish")
+        try:
+            await graph.quota()
+        except Error as exc:
+            if exc.code not in {"permission_denied", "meta_rejected"}:
+                raise
+        else:
+            scopes.add("content_publish")
+    return scopes
 
 
 class Capabilities(Tool):
@@ -47,28 +72,24 @@ class Capabilities(Tool):
     @override
     async def execute(self, graph: Graph) -> Data:
         """Check actual grants rather than assuming app-wide permissions."""
-        profile = await graph.request("me", {"fields": PROFILE})
-        grants = await graph.request("me/permissions")
-        rows = grants.get("data")
-        scopes = (
-            {
-                row.get("permission")
-                for row in rows
-                if isinstance(row, dict) and row.get("status") == "granted"
-            }
-            if isinstance(rows, list)
-            else set()
-        )
+        profile = await graph.profile()
+        scopes = await granted_scopes(graph)
         available = ["get_capabilities"]
         for name, tool in TOOLS.items():
-            if tool is Capabilities or "instagram_business_" + tool.scope not in scopes:
+            if tool is Capabilities or tool.scope not in scopes:
                 continue
-            if name == "publish_story" and str(profile.get("account_type")).upper() != "BUSINESS":
+            if (
+                name == "publish_story"
+                and not graph.unified
+                and str(profile.get("account_type")).upper() != "BUSINESS"
+            ):
                 continue
             available.append(name)
         return {
             "username": profile["username"],
             "available": available,
+            "provider": graph.provider.value,
+            "verified_scopes": sorted(scopes),
             "account_type": profile.get("account_type"),
         }
 
